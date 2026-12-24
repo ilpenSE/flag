@@ -14,7 +14,7 @@ constexpr flag::Table commands{{
 }};
 
 int main(int argc, char **argv) {
-  std::unordered_map<std::string_view, flag::Value> flags;
+  flag::Map flags;
   const char *program_name = flag::shift(argc, argv);
   {
     flag::Parser p{commands};
@@ -35,8 +35,8 @@ int main(int argc, char **argv) {
   }
 
   // Helper for looking up from unordered_map, it uses find() from STL
-  if (auto *v = flag::lookup(flags, "--foo")) {
+  if (auto v = flags.get<int>("--foo"); v) {
     // Use unwrap here because checking integer for --foo is already handled in parser
-    println("foo: {}", v->unwrap<int>());
+    println("foo: {}", *v);
   } // I can put else here and make --foo mandatory
 }

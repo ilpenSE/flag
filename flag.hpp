@@ -7,7 +7,6 @@
  * Usage:
  * @code
  * #include "flag.hpp"
- * #include <unordered_map>
  *
  * // Using printers from implementation detail, this is for example case but you can do that
  * using flag::detail::println;
@@ -21,7 +20,7 @@
  * }};
  *
  * int main(int argc, char **argv) {
- *   std::unordered_map<std::string_view, flag::Value> flags;
+ *   flag::Map flags;
  *   const char *program_name = flag::shift(argc, argv);
  *   {
  *     flag::Parser p{commands};
@@ -42,9 +41,9 @@
  *   }
  *
  *   // Helper for looking up from unordered_map, it uses find() from STL
- *   if (auto *v = flag::lookup(flags, "--foo")) {
+ *   if (auto v = flags.get<int>("--foo"); v) {
  *     // Use unwrap here because checking integer for --foo is already handled in parser
- *     println("foo: {}", v->unwrap<int>());
+ *     println("foo: {}", *v);
  *   } // I can put else here and make --foo mandatory
  * }
  * @endcode
@@ -63,6 +62,7 @@
 #include <charconv>
 #include <array>
 #include <format>
+#include <unordered_map>
 
 // For is_colored_tty()
 #ifdef _WIN32
@@ -149,7 +149,7 @@ inline const char *shift(int &argc, char **&argv)
  * @note On Windows this also enables virtual terminal processing on the console.
  * @param f FILE * to terminal/console file descriptor
 */
-bool is_colored_tty(FILE *f = stdout) {
+inline bool is_colored_tty(FILE *f = stdout) {
   // https://no-color.org
   const char *no_color = std::getenv("NO_COLOR");
   if (no_color && *no_color) return false;
@@ -548,11 +548,32 @@ private:
   }
 };
 
-template <class Map>
-auto *lookup(Map &m, std::string_view key) {
-  auto it = m.find(key);
-  return it != m.end() ? &it->second : nullptr;
-}
+using MapType = std::unordered_map<std::string_view, Value>;
+
+struct Map : MapType {
+  using MapType::MapType;
+
+  auto *lookup(std::string_view key) const {
+    auto it = find(key);
+    return it != end() ? &it->second : nullptr;
+  }
+
+  template <class T>
+  using value_t = std::conditional_t<
+    std::convertible_to<T, std::string_view>, std::string_view, T>;
+
+  template <class T>
+  std::optional<T> get(std::string_view key) const {
+    auto *it = lookup(key);
+    if (!it) return std::nullopt;
+    return it->template unwrap<T>();
+  }
+
+  template <class T>
+  value_t<T> get(std::string_view key, T fallback) const {
+    return get<value_t<T>>(key).value_or(fallback);
+  }
+};
 
 } // namespace flag
 
