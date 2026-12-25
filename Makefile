@@ -1,2 +1,12 @@
+CXX = clang++
+
+CXXFLAGS = -std=c++20
+
+ifeq ($(r), 1)
+	CXXFLAGS += -O3 -DNDEBUG
+else
+	CXXFLAGS += -g -O0 -fsanitize=address,undefined
+endif
+
 test: test.cpp flag.hpp Makefile
-	clang++ -g -D_GLIBCXX_DEBUG -fsanitize=address,undefined -std=c++20 -o test test.cpp
+	clang++ $(CXXFLAGS) -o test test.cpp

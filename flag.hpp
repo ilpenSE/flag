@@ -327,21 +327,48 @@ template <std::size_t N>
 struct Table {
   std::array<Spec, N> specs;
 
-  // To have more readable diagnostics at compiler error
-  // yet, only clang shows this lines, gcc shits itself
-  constexpr void check_unique(std::string_view name, std::string_view previous,
-                              unsigned redefined_line, unsigned previous_line) {
-    if (name == previous) throw "flag redefinition";
-  }
-
-  // TODO: Check if an alias points to existing command and process directives with other kinds more correctly.
   consteval Table(const Spec (&s)[N]) {
     for (size_t i = 0; i < N; i++) specs[i] = s[i];
 
     for (size_t i = 0; i < N; i++) {
-      for (size_t j = i + 1; j < N; j++) {
-        check_unique(specs[i].name, specs[j].name,
-                     specs[i].defined_at.line(), specs[j].defined_at.line());
+      check_spec(specs[i]);
+      for (size_t j = i + 1; j < N; j++) check_collision(specs[i], specs[j]);
+    }
+  }
+
+  static consteval void check_name(std::string_view n, bool toggle)
+  {
+    if (n.find('=') != n.npos) throw "Flag name or alias should NOT contain '='";
+
+    if (toggle) {
+      if (n.starts_with('-')) throw "Toggle name or alias should NOT start with '-'";
+    } else {
+      if (!n.starts_with('-')) throw "Flag name or alias must start with '-'";
+      if (n == "-" || n == "--") throw "'-' and '--' are reserved";
+    }
+  }
+
+  static consteval void check_spec(const Spec &s)
+  {
+    if (s.name.empty()) throw "Flag name is empty!";
+    check_name(s.name, s.is_toggle());
+    if (!s.alias.empty()) check_name(s.alias, s.is_toggle());
+    if (s.name == s.alias) throw "Flag's name and alias literally same";
+
+    const bool null = std::visit([&](auto b) {
+      if constexpr (std::same_as<decltype(b), Toggle>) return b.set == nullptr;
+      else return b == nullptr;
+    }, s.bind);
+
+    if (null) throw "Flag is NOT bound to a variable!";
+  }
+
+  static consteval void check_collision(const Spec &l, const Spec &r)
+  {
+    for (const auto &ls : l.spellings()) {
+      for (const auto &rs : r.spellings()) {
+        if (!ls.body.empty() && !rs.body.empty() && ls == rs)
+          throw "Two flags have same spelling (name, alias or toggle (-f/-fno) form)";
       }
     }
   }
