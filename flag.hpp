@@ -1,8 +1,8 @@
 /**
  * @file flag.hpp
- * @brief Immediate-mode CLI flag parser for >=C++20
+ * @brief Pull-based CLI Flag Parser for >=C++20
  * @author ilpeN
- * @version 2.1
+ * @version 2.2
  *
  * Usage:
  * @code
@@ -206,13 +206,13 @@ inline void println(FILE *f, std::format_string<Args...> fmt, Args &&...args)
 template <typename... Args>
 inline void println(std::format_string<Args...> fmt, Args &&...args)
 {
-  println(stdout, fmt, std::forward<Args>(args)...);
+  detail::println(stdout, fmt, std::forward<Args>(args)...);
 }
 
 template <typename... Args>
 inline void eprintln(std::format_string<Args...> fmt, Args &&...args)
 {
-  println(stderr, fmt, std::forward<Args>(args)...);
+  detail::println(stderr, fmt, std::forward<Args>(args)...);
 }
 
 template <typename... Args>
@@ -225,13 +225,13 @@ inline void print(FILE *f, std::format_string<Args...> fmt, Args &&...args)
 template <typename... Args>
 inline void print(std::format_string<Args...> fmt, Args &&...args)
 {
-  print(stdout, fmt, std::forward<Args>(args)...);
+  detail::print(stdout, fmt, std::forward<Args>(args)...);
 }
 
 template <typename... Args>
 inline void eprint(std::format_string<Args...> fmt, Args &&...args)
 {
-  print(stderr, fmt, std::forward<Args>(args)...);
+  detail::print(stderr, fmt, std::forward<Args>(args)...);
 }
 
 constexpr std::string_view BASH_RED   = "\x1b[0;31m";
@@ -281,6 +281,9 @@ struct Spelling {
     return {.body=arg};
   }
 };
+
+template <typename>
+inline constexpr bool always_false_v = false;
 
 } // namespace detail
 
@@ -343,7 +346,7 @@ struct Table {
     if (toggle) {
       if (n.starts_with('-')) throw "Toggle name or alias should NOT start with '-'";
     } else {
-      if (!n.starts_with('-')) throw "Flag name or alias must start with '-'";
+      if (!n.starts_with('-')) throw "Flag that's not toggle name or alias must start with '-'";
       if (n == "-" || n == "--") throw "'-' and '--' are reserved";
     }
   }
@@ -385,7 +388,16 @@ struct Table {
   void usage(const char *prog, std::string_view usage_str, FILE *f = stdout) const
   {
     constexpr size_t offset = 0; // table offset from left
-    static constexpr std::string_view obracket = "[", cbracket = "]";
+
+    static constexpr std::string_view
+      obracket      = "[",
+      cbracket      = "]",
+      defval_prefix = "[=",
+      defval_suffix = "]",
+      defval_on     = "on",
+      defval_off    = "off",
+      defval_nodef  = "?";
+
     constexpr std::string_view prefix =
       detail::join_strings<toggle_prefix, obracket, toggle_no, cbracket>::value;
 
@@ -398,8 +410,9 @@ struct Table {
                     clr_lbl, clr_rst, clr_cyn, prog, clr_rst, usage_str);
     detail::println(f, "{}Options{}:", clr_lbl, clr_rst);
 
-    auto compute = [prefix](const Spec &s) {
+    auto compute = [&](const Spec &s) {
       struct {
+        std::variant<std::monostate, std::string_view, int, bool> default_value;
         std::string_view prefix;
         size_t alias_sz, name_sz, desc_sz;
         bool is_togg;
@@ -410,6 +423,46 @@ struct Table {
         .desc_sz  = s.desc.size(),
         .is_togg  = s.is_toggle(),
       };
+
+      auto visitor = [&](const auto &self, auto b) -> decltype(r.default_value) {
+        using B = decltype(b);
+        if constexpr (std::same_as<B, Toggle>) {
+          if (std::holds_alternative<std::monostate>(b.value))
+            return *b.set;
+          else
+            return std::visit([&](auto b){ return self(self, b); }, b.value);
+        } else if constexpr (std::same_as<B, std::optional<int> *> ||
+          std::same_as<B, std::optional<std::string_view> *>) {
+          if (b->has_value()) return b->value();
+          return std::monostate{};
+        } else if constexpr (std::same_as<B, std::string_view *> ||
+          std::same_as<B, int *>) {
+          return *b;
+        } else if constexpr (std::same_as<B, bool *>) {
+          return *b;
+        } else if constexpr (std::same_as<B, std::monostate>) {
+          return b;
+        } else static_assert(detail::always_false_v<B>, "T: not in variant");
+      };
+
+      r.default_value = std::visit([&](auto b) { return visitor(visitor, b); }, s.bind);
+
+      size_t value_size = 0;
+      auto *defvalp = &r.default_value;
+      if (int *i = std::get_if<int>(defvalp)) {
+        value_size = *i < 0 ? 1 : 0;
+        do {
+          ++value_size;
+          *i /= 10;
+        } while (*i != 0);
+      } else if (bool *b = std::get_if<bool>(defvalp)) {
+        value_size = *b ? defval_on.size() : defval_off.size();
+      } else if (std::get_if<std::monostate>(defvalp)) {
+        value_size = defval_nodef.size();
+      } else if (auto *s = std::get_if<std::string_view>(defvalp)) {
+        value_size = s->size() + 2; // 2: quotes
+      }
+      r.desc_sz += value_size + defval_prefix.size() + defval_suffix.size() + 1; // 1: space
 
       if (r.is_togg) {
         r.prefix = prefix;
@@ -435,7 +488,7 @@ struct Table {
     detail::println(f, "{:<{}}├─{:─<{}}─┼─{:─<{}}─┼─{:─<{}}─┤",
                     "", offset, "", alias_w, "", name_w, "", desc_w);
 
-    for (const auto &s : specs) {
+    for (const Spec &s : specs) {
       auto fixed = compute(s);
       const bool has_alias = s.alias.size() > 0;
 
@@ -447,11 +500,26 @@ struct Table {
         detail::print(f, "{:<{}}", "", alias_w);
       }
 
-      detail::println(f, " │ {}{} {:<{}}│ {:<{}} │",
+      detail::print(f, " │ {}{} {:<{}}│ {} ",
                       fixed.prefix,
                       s.name,
                       "", name_w - fixed.name_sz,
-                      s.desc, desc_w);
+                      s.desc);
+
+      detail::print("{}", defval_prefix);
+
+      auto *defvalp = &fixed.default_value;
+      if (int *i = std::get_if<int>(defvalp)) {
+        detail::print("{}", *i);
+      } else if (bool *b = std::get_if<bool>(defvalp)) {
+        detail::print("{}", *b ? defval_on : defval_off);
+      } else if (std::holds_alternative<std::monostate>(*defvalp)) {
+        detail::print("{}", defval_nodef);
+      } else {
+        detail::print("\"{}\"", std::get<std::string_view>(*defvalp));
+      }
+
+      detail::println("{}{:<{}} │", defval_suffix, "", desc_w - fixed.desc_sz);
     }
     detail::println(f, "{:<{}}└─{:─<{}}─┴─{:─<{}}─┴─{:─<{}}─┘", "", offset, "", alias_w, "", name_w, "", desc_w);
   }
@@ -471,9 +539,8 @@ struct Table {
 
 /**
  * @brief Main parser class this should be constructed once and never be moved or copied
- * It's immediate-mode like parser; you, the developer, organize the loop and before that,
- * you must construct this class. Constructor's like parser_begin() and destructor's like
- * parser_end().
+ * It's pull-based parser; you, the developer, organize the loop and before that,
+ * you must construct this class.
  *
  * Constructor takes commands table. This is the source-of-truth of next()
  * When it's constructed, next() can be called
