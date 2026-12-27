@@ -6,7 +6,6 @@
 - Documentation is in header file itself or you can read source code
 - It has its own printer for usage (help messages and stuff)
 - C++ version is extracted from [my B compiler](https://github.com/ilpenSE/b)'s flag parser
-- C version is not complete!
 
 ## Quick Start
 
